@@ -66,17 +66,42 @@ struct Header: View {
         return String(format: "battery reports %.0f%%", hardware)
     }
 
+    /// One line that says what is actually happening: where the power is
+    /// coming from and what the battery is doing, then why, if there's a reason.
     private var subtitle: String {
-        let snap = monitor.snapshot
-        var parts = [snap.stateLabel]
-        if snap.isCharging, let m = monitor.estimatedMinutesToFull {
-            let target = monitor.chargeTarget
-            parts.append("\(Format.duration(m)) to " + (target >= 100 ? "full" : String(format: "%.0f%%", target)))
-        } else if !snap.isPluggedIn, let m = monitor.estimatedMinutesLeft {
-            parts.append("\(Format.duration(m)) left")
-        }
+        var parts = statusParts
         if let note = monitor.lastHelperMessage { parts.append(note) }
         return parts.joined(separator: " · ")
+    }
+
+    private var statusParts: [String] {
+        let snap = monitor.snapshot
+        guard snap.batteryInstalled else { return ["No battery"] }
+        let left = monitor.estimatedMinutesLeft.map { "\(Format.duration($0)) left" }
+
+        // A cut adapter reads as unplugged on newer macOS; say why.
+        if snap.adapterDisabled == true {
+            return ["On battery, charger cut"] + [left].compactMap { $0 }
+        }
+        guard snap.isPluggedIn else {
+            return ["On battery"] + [left].compactMap { $0 }
+        }
+        if snap.isCharging {
+            var parts = ["Charging"]
+            if let m = monitor.estimatedMinutesToFull {
+                let target = monitor.chargeTarget
+                parts.append("\(Format.duration(m)) to " + (target >= 100 ? "full" : String(format: "%.0f%%", target)))
+            }
+            if let w = snap.batteryWatts, w >= 0.5 {
+                parts.append(String(format: "%.0f W into battery", w))
+            }
+            return parts
+        }
+        let holding = monitor.holdEnabled || monitor.sailingHolding || snap.chargingInhibited == true
+        if holding, let p = monitor.effectivePercent {
+            return [String(format: "Holding at %.0f%%", p), "running on the charger"]
+        }
+        return [snap.fullyCharged ? "Charged" : "Not charging", "running on the charger"]
     }
 
     private var tint: Color {

@@ -18,6 +18,14 @@ struct Footer: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Spacer()
+            Button {
+                SettingsWindow.shared.show(monitor: monitor)
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .controlSize(.small)
+            .keyboardShortcut(",", modifiers: .command)
+            .help("Settings (\u{2318},)")
             Button("Updates\u{2026}") { Updater.shared.checkManually() }
                 .controlSize(.small)
                 .help("Check for updates")

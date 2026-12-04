@@ -163,8 +163,39 @@ final class Monitor: ObservableObject {
     /// separately, so a disagreement is visible instead of confusing.
     @Published private(set) var heldFans: Set<Int> = []
     @Published var topUpArmed = false {
-        didSet { enforce() }
+        didSet {
+            if topUpArmed, holdEnabled { holdEnabled = false }
+            enforce()
+        }
     }
+
+    /// Hold mode: don't charge at all, keep the battery where it is and run
+    /// the Mac off the outlet. The level is taken when it's switched on.
+    @Published var holdEnabled: Bool {
+        didSet {
+            defaults.set(holdEnabled, forKey: "holdEnabled")
+            if holdEnabled {
+                holdLevel = effectivePercent.map { $0.rounded() }
+                if topUpArmed { topUpArmed = false }
+            } else {
+                holdLevel = nil
+            }
+            holdRecharging = false
+            enforce()
+        }
+    }
+    /// The level hold mode keeps the battery at.
+    @Published private(set) var holdLevel: Double? {
+        didSet { defaults.set(holdLevel ?? -1, forKey: "holdLevel") }
+    }
+    /// Set while hold mode puts back charge that slipped away (a heavy load
+    /// the charger couldn't cover, or a night unplugged).
+    private var holdRecharging = false
+    /// How far below the held level the battery may slip before it's topped back up.
+    static let holdSlack: Double = 3
+
+    /// Which info popover is open in the panel, by its card title.
+    @Published var infoTopic: String?
     /// Everything the menu bar can display. Any combination is allowed; they
     /// render in the order listed here.
     enum MenuBarField: String, CaseIterable, Identifiable {
@@ -272,7 +303,8 @@ final class Monitor: ObservableObject {
 
     /// What the battery is charging towards right now.
     var chargeTarget: Double {
-        topUpArmed ? (macOSLimit ?? 100) : effectiveCeiling
+        if holdEnabled, let level = holdLevel { return level }
+        return topUpArmed ? (macOSLimit ?? 100) : effectiveCeiling
     }
 
     init() {
@@ -305,12 +337,17 @@ final class Monitor: ObservableObject {
         let savedFloor = defaults.double(forKey: "idleFloorWatts")
         if savedFloor > 0 { idleFloorWatts = savedFloor }
         sailingEnabled = defaults.object(forKey: "sailingEnabled") as? Bool ?? true
+        holdEnabled = defaults.bool(forKey: "holdEnabled")
         let savedSailing = defaults.double(forKey: "sailingRange")
         sailingRange = savedSailing == 0 ? 5 : min(max(savedSailing, 2), 10)
         dischargeMethod = DischargeMethod(rawValue: defaults.string(forKey: "dischargeMethod") ?? "") ?? .automatic
         keepAwakeWhileDischarging = defaults.object(forKey: "keepAwakeWhileDischarging") as? Bool ?? true
         calibrationPhase = CalibrationPhase(rawValue: defaults.string(forKey: "calibrationPhase") ?? "") ?? .idle
         lastCalibration = defaults.object(forKey: "lastCalibration") as? Date
+        // Last: a @Published setter needs everything else initialised first.
+        if holdEnabled, let level = defaults.object(forKey: "holdLevel") as? Double, level > 0 {
+            holdLevel = level
+        }
     }
 
     func start() {
@@ -712,6 +749,32 @@ final class Monitor: ObservableObject {
             }
         }
 
+        if holdEnabled {
+            if holdLevel == nil { holdLevel = percent.rounded() }
+            // On macOS 27 firmware the only hold that stays on the outlet is
+            // macOS's own limit, which goes no lower than 80%.
+            let lowest = Double(SystemChargeLimit.minimumLimit)
+            let raised = ChargeControl.keySet == .gated && SystemChargeLimit.canWrite
+                && (holdLevel ?? 0) < lowest
+            if raised { holdLevel = lowest }
+            let level = holdLevel ?? percent
+            if holdRecharging {
+                if percent >= level { holdRecharging = false }
+            } else if percent <= level - Self.holdSlack, snapshot.isPluggedIn {
+                holdRecharging = true
+            }
+            if holdRecharging {
+                apply(inhibit: false, discharge: false,
+                      note: level == lowest && ChargeControl.keySet == .gated
+                        ? String(format: "Hold: charging to %.0f%%, the lowest this macOS can hold at", level)
+                        : String(format: "Hold: charging back to %.0f%%", level))
+            } else {
+                // The header already says it's holding; no note needed.
+                apply(inhibit: true, discharge: false, allowCut: false)
+            }
+            return
+        }
+
         if heatProtectionEnabled, let t = snapshot.temperatureC {
             if t >= heatProtectionCelsius {
                 heatPaused = true
@@ -877,9 +940,11 @@ final class Monitor: ObservableObject {
     /// How often a failed write, or a hold something else has undone, is retried.
     static let reassertSeconds: TimeInterval = 10
 
-    private func apply(inhibit: Bool, discharge: Bool, note: String? = nil) {
+    /// `allowCut: false` for pauses that must stay on mains power, where
+    /// cutting the adapter would defeat the point.
+    private func apply(inhibit: Bool, discharge: Bool, allowCut: Bool = true, note: String? = nil) {
         if ChargeControl.keySet == .gated {
-            applyGated(inhibit: inhibit, discharge: discharge, note: note)
+            applyGated(inhibit: inhibit, discharge: discharge, allowCut: allowCut, note: note)
             return
         }
         let now = Date()
@@ -922,7 +987,7 @@ final class Monitor: ObservableObject {
     /// off the charger; set below it, the firmware drains down to it, still
     /// on mains. That limit can't go under 80%, so below that the only lever
     /// left is cutting the adapter, which runs the Mac on its battery.
-    private func applyGated(inhibit: Bool, discharge: Bool, note: String?) {
+    private func applyGated(inhibit: Bool, discharge: Bool, allowCut: Bool, note: String?) {
         if !SystemChargeLimit.canWrite, ChargeControl.supportsFirmwareRange {
             applyFirmwareRange(inhibit: inhibit, discharge: discharge, note: note)
             return
@@ -951,10 +1016,17 @@ final class Monitor: ObservableObject {
                 // A hold already in place stays at 80 as the level drifts
                 // below it, rather than switching to cutting the adapter.
                 target = max(floor, min(held ?? 99, level))
-            } else if wantsAdapterCutoff {
+            } else if canBorrow, !allowCut {
+                // Has to stay on mains, and macOS won't hold below 80%: the
+                // nearest it can do is charge to 80% and hold there.
+                target = floor
+                message = "This macOS can only hold the charge at \(floor)% or above, so it charges to \(floor)% and holds there."
+            } else if wantsAdapterCutoff, allowCut {
                 cut = true
             } else {
-                message = "Can't pause charging below \(floor)% on this macOS without cutting the adapter. Choose Cut the adapter or Automatic under Discharge."
+                message = allowCut
+                    ? "Can't pause charging below \(floor)% on this macOS without cutting the adapter. Choose Cut the adapter or Automatic under Discharge in Settings."
+                    : "This Mac can't hold the charge below \(floor)% while staying on the outlet."
             }
         }
 

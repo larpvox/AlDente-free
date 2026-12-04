@@ -176,11 +176,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover?.contentViewController = nil
     }
 
+    @objc private func openSettings() {
+        popover?.performClose(nil)
+        SettingsWindow.shared.show(monitor: monitor)
+    }
+
     private func showContextMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
         menu.addItem(withTitle: "Refresh now", action: #selector(refreshNow), keyEquivalent: "r")
             .target = self
         menu.addItem(withTitle: "Reset charge control", action: #selector(resetControl), keyEquivalent: "")
+            .target = self
+        menu.addItem(withTitle: "Settings\u{2026}", action: #selector(openSettings), keyEquivalent: ",")
             .target = self
         menu.addItem(.separator())
         let login = menu.addItem(withTitle: "Launch at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")

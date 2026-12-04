@@ -12,24 +12,62 @@ import SwiftUI
 
 struct Card<Content: View>: View {
     let title: String
+    /// Explanation behind an ⓘ beside the title: read once, then out of the way.
+    let info: String?
     let content: Content
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, info: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.info = info
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .kerning(0.6)
+            HStack(spacing: 4) {
+                Text(title.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .kerning(0.6)
+                if let info {
+                    InfoButton(topic: title, text: info)
+                }
+            }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// An ⓘ that opens a short explanation. Which one is open lives in Monitor
+/// rather than @State, for the same reason the panel tab does.
+struct InfoButton: View {
+    @EnvironmentObject var monitor: Monitor
+    let topic: String
+    let text: String
+
+    var body: some View {
+        Button {
+            monitor.infoTopic = monitor.infoTopic == topic ? nil : topic
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help(text)
+        .popover(isPresented: Binding(
+            get: { monitor.infoTopic == topic },
+            set: { if !$0, monitor.infoTopic == topic { monitor.infoTopic = nil } }
+        ), arrowEdge: .bottom) {
+            Text(text)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 280, alignment: .leading)
+                .padding(12)
+        }
     }
 }
 
