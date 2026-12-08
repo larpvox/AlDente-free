@@ -30,7 +30,7 @@ struct ControlTab: View {
     }
 
     private var limitInfo: String {
-        var text = "Sailing charges to the limit, then leaves the battery alone while it drifts down through the band before charging again: one larger charge instead of a constant trickle. While it holds, the charger runs the Mac."
+        var text = "Sailing charges to the limit, then won't charge again until the battery is below the bottom of the band: one proper charge instead of topping up every time it slips a point.\n\nOn the charger the Mac runs off the outlet and the battery is barely used, so it can sit at the top for days. That's normal: the band only comes into play once the battery is actually used, such as time unplugged."
         if let mac = monitor.macOSLimit {
             text += String(format: "\n\nmacOS's own Charge Limit is %.0f%%. BatteryScope can stop lower; to go higher, change it in System Settings › Battery.", mac)
         }
@@ -91,7 +91,7 @@ struct ControlTab: View {
             }
             .disabled(!monitor.sailingEnabled || !limitsActive)
             if monitor.sailingEnabled {
-                Text(String(format: "Charges to %.0f%%, drifts to %.0f%%.", ceiling, sailingFloor))
+                Text(String(format: "Charges to %.0f%%, then not again until below %.0f%%.", ceiling, sailingFloor))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
